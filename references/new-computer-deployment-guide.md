@@ -1,6 +1,6 @@
 # Feishu/Lark Codex 固定总控转发：安装、升级与修复路线图
 
-Status: Windows route for release v0.13.5; package verification and receiving-device live acceptance are separate
+Status: Windows route for release v0.14.0; package verification and receiving-device live acceptance are separate
 Applies to: Windows 10/11 with Codex Desktop
 Ownership: personal computer / global Codex capability
 Source-computer live runtime: out of scope; this guide neither describes nor upgrades it
@@ -56,9 +56,9 @@ Node 和正常网络时通常约 35–70 分钟；连 `lark-cli` 和官方 skill
 
 ```text
 README-FIRST.md
-feishu-codex-bridge-v0.13.5-portable.zip
-feishu-codex-bridge-v0.13.5-portable.zip.sha256
-feishu-codex-bridge-v0.13.5-manifest.json
+feishu-codex-bridge-v0.14.0-portable.zip
+feishu-codex-bridge-v0.14.0-portable.zip.sha256
+feishu-codex-bridge-v0.14.0-manifest.json
 new-computer-deployment-guide.md
 ```
 
@@ -156,11 +156,7 @@ Exit：bootstrap 报告 bot/user 身份与九个 skills 的选择前置均已通
 不要自动再建一个总控。总控应具备本机任务读取/创建/发送/等待能力，并能读取
 上述 Lark skills。
 
-正常 `require` 模式每轮都需要 Codex Desktop IPC owner。bridge 登录启动只
-负责 bridge，不自动假设 Desktop 的安装路径。若目标是重启后完全无人值守，
-接收端必须调查并使用该机当前受支持的 Desktop 登录启动方式，确认 Desktop
-进程启动后固定总控能够取得 owner。不要把 App Server 可读误当成 IPC owner
-已经存在。
+正常 `require` 模式通过原生队列交给固定桌面会话执行。预检要能读取队列和历史，桌面应用须支持打开精确会话链接。启动服务后要确认桌面会话可见并有相应轮次。
 
 Exit：同一个 Desktop 原生任务的 ID 与 cwd 均已工具读回。
 
@@ -176,7 +172,7 @@ Exit：同一个 Desktop 原生任务的 ID 与 cwd 均已工具读回。
 %USERPROFILE%\.codex\skills\lark-im-codex-bridge
 ```
 
-不要多套一层同名目录。确认 `scripts/package.json` 版本为 `0.13.5`。新安装再从
+不要多套一层同名目录。确认 `scripts/package.json` 版本为 `0.14.0`。新安装再从
 `scripts` 运行：
 
 ```powershell
@@ -233,10 +229,11 @@ ok: true
 service_healthy: true
 acceptance_clean: true
 bridge_pid_identity: bridge
-bridge_version: 0.13.5
+bridge_version: 0.14.0
 state_schema: 6
 relay_mode: fixed-controller-only
 fixed_controller_target_readable: true
+native_queue_readable_at_start: true
 active_consumers: 1
 pending_fixed_relays: 0
 pending_replies: 0
@@ -264,7 +261,7 @@ Exit：上述事实全部成立。
 用户明确同意才做物理重启。
 
 无人值守重启验收必须在不手工打开总控任务的情况下发送一条真实消息；若
-无法进入可见总控，先修复 Desktop 登录启动/owner 获取，不得静默改回
+无法进入可见总控，先修复 Desktop 登录启动和固定会话加载，不得静默改回
 headless fallback。
 
 ## 失败时走事实节点
@@ -290,7 +287,7 @@ headless fallback。
 ## 部署收据
 
 ```text
-Feishu/Lark Codex Bridge v0.13.5 设备安装收据
+Feishu/Lark Codex Bridge v0.14.0 设备安装收据
 
 Package hash/manifest:
 Install mode (New / Upgrade / Repair):

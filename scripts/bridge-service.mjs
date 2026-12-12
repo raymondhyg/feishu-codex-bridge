@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { spawn } from "node:child_process";
 import {
   mkdir,
@@ -67,8 +68,15 @@ export async function bridgeProcessIdentity(pid, options = {}) {
   if (result.code !== 0 || !result.stdout.trim()) return "absent";
   const command = result.stdout.trim();
   const expectedBridge = path.resolve(options.bridgeScript || bridgeScript);
-  const escapedBridge = expectedBridge.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const exactBridgeArgument = new RegExp(`(?:^|\\s)["']?${escapedBridge}["']?(?:\\s|$)`);
+  const paths = [expectedBridge];
+  if (expectedBridge.startsWith("/private/var/")) {
+    const alias = expectedBridge.slice("/private".length);
+    try {
+      if (realpathSync(alias) === expectedBridge) paths.push(alias);
+    } catch { /* Only verified aliases qualify. */ }
+  }
+  const escapedBridge = paths.map(value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  const exactBridgeArgument = new RegExp(`(?:^|\\s)["']?(?:${escapedBridge})["']?(?:\\s|$)`);
   return exactBridgeArgument.test(command) && /(^|\/)node(?:\s|$)/.test(command)
     ? "bridge"
     : "other";
@@ -191,7 +199,14 @@ async function main() {
   if (result.ok === false) process.exitCode = 1;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+export function isEntryPoint(meta) {
+  if (typeof meta.main === "boolean") return meta.main;
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === fileURLToPath(meta.url); }
+  catch { return false; }
+}
+
+if (isEntryPoint(import.meta)) {
   main().catch((error) => {
     console.error(JSON.stringify({ ok: false, error: error.message }));
     process.exitCode = 1;

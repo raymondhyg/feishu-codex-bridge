@@ -30,7 +30,7 @@ if ($WaitSeconds -gt 0) {
     $lastOutput
     exit $lastExitCode
 }
-$expectedBridgeVersion = '0.13.5'
+$expectedBridgeVersion = '0.14.0'
 $expectedStateSchema = 6
 
 $scriptDirectory = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -114,6 +114,7 @@ $serviceHealthy = (
     $null -ne $readyRecord -and
     $readyRecord.bridgeVersion -eq $expectedBridgeVersion -and
     $readyRecord.relayMode -eq 'fixed-controller-only' -and
+    $readyRecord.nativeQueueReadable -eq $true -and
     $readyRecord.fixedControllerRelayEnabled -eq $true -and
     $readyRecord.fixedControllerRelayTargetReadable -eq $true -and
     $readyRecord.fixedControllerDesktopVisibility -eq 'require' -and
@@ -142,6 +143,10 @@ $result = [ordered]@{
     fixed_controller_target_readable = $readyRecord.fixedControllerRelayTargetReadable
     fixed_controller_target_title = $fixedState.targetTitle
     desktop_visibility = $readyRecord.fixedControllerDesktopVisibility
+    codex_cli_version = $readyRecord.codexCliVersion
+    native_queue_readable_at_start = $readyRecord.nativeQueueReadable
+    last_queue_phase = $fixedState.lastQueuePhase
+    last_queue_reply_at = $fixedState.lastQueueReplyAt
     last_transport = $fixedState.lastTransport
     last_desktop_live_visible = $fixedState.lastDesktopLiveVisible
     last_turn_started_at = $fixedState.lastTurnStartedAt

@@ -1,6 +1,6 @@
 {
   "name": "feishu-codex-bridge",
-  "version": "0.13.5",
+  "version": "0.14.0",
   "private": true,
   "description": "Unofficial fixed-controller Feishu/Lark to Codex Desktop transport bridge",
   "license": "MIT",
@@ -13,7 +13,7 @@
     "start": "node platform-service.mjs start",
     "stop": "node platform-service.mjs stop",
     "preflight": "node bridge.mjs --preflight",
-    "check": "node --check bridge.mjs && node --check bridge-core.mjs && node --check codex-app-server.mjs && node --check codex-desktop-ipc.mjs && node --check fixed-controller-relay.mjs && node --check controller-thread-transport.mjs && node --check configure-fixed-controller-relay.mjs && node --check controller-thread-tool.mjs && node --check bridge-service.mjs && node --check build-portable-package.mjs && node --check health-check.mjs && node --check launch-agent.mjs && node --check platform-service.mjs && node --check prepare-macos.mjs",
+    "check": "node --check native-queue.mjs && node --check bridge.mjs && node --check bridge-core.mjs && node --check codex-app-server.mjs && node --check codex-desktop-ipc.mjs && node --check fixed-controller-relay.mjs && node --check controller-thread-transport.mjs && node --check configure-fixed-controller-relay.mjs && node --check controller-thread-tool.mjs && node --check bridge-service.mjs && node --check build-portable-package.mjs && node --check health-check.mjs && node --check launch-agent.mjs && node --check platform-service.mjs && node --check prepare-macos.mjs",
     "configure-fixed-relay": "node configure-fixed-controller-relay.mjs",
     "test": "node --test",
     "health": "node platform-service.mjs health",
@@ -22,6 +22,6 @@
     "startup-status": "node platform-service.mjs startup-status"
   },
   "dependencies": {
-    "@openai/codex": "0.145.0"
+    "@openai/codex": "0.177.3"
   }
 }

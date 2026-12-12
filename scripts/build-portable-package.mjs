@@ -22,6 +22,7 @@ const files = [
   "scripts/configure-fixed-controller-relay.test.mjs", "scripts/controller-thread-tool.mjs",
   "scripts/controller-thread-tool.test.mjs", "scripts/controller-thread-transport.mjs",
   "scripts/fixed-controller-relay.mjs", "scripts/fixed-controller-relay.test.mjs",
+  "scripts/native-queue.mjs", "scripts/native-queue.test.mjs",
   "scripts/health-check.mjs", "scripts/health-check.ps1", "scripts/install-startup-task.ps1",
   "scripts/launch-agent.mjs", "scripts/macos-service.test.mjs", "scripts/package-lock.json",
   "scripts/package.json", "scripts/platform-service.mjs", "scripts/prepare-macos.mjs",

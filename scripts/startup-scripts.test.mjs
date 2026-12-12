@@ -163,23 +163,17 @@ test("main bridge enforces the configured controller cwd on every target operati
   const script = await readScript("bridge.mjs");
   const matches = script.match(/expectedCwd: config\.codexWorkingDirectory/g) || [];
 
-  assert.equal(matches.length, 5);
+  assert.equal(matches.length, 6);
   assert.match(script, /fixedControllerDesktopVisibility: "require"/);
   assert.match(script, /fixedControllerDesktopVisibility === "prefer"/);
-  assert.match(script, /allowHeadlessFallback: desktopVisibility === "off"/);
+  assert.match(script, /if \(desktopVisibility !== "off"\) throw/);
   assert.match(script, /const shutdownController = new AbortController\(\)/);
   assert.match(script, /signal: shutdownController\.signal/);
   assert.match(script, /shutdownController\.abort\(\)/);
   assert.match(script, /relay_paused_for_shutdown/);
-  assert.match(script, /onDesktopActivationRequested/);
-  assert.match(script, /onDesktopActivationVerified/);
-  assert.match(script, /desktopActivationAttempted/);
-  assert.match(script, /desktopDeliveryAttemptCount/);
-  assert.match(script, /desktopRecoveryRetryAttempted/);
-  assert.match(script, /desktopLastDeliveryCode/);
-  assert.match(script, /onDesktopRecoveryRetryRequested/);
-  assert.match(script, /DESKTOP_OWNER_BUSY_MAX_WAIT_MS/);
-  assert.match(script, /desktop_turn_owner_busy_timeout/);
+  assert.match(script, /await probeNativeQueue/);
+  assert.match(script, /await runNativeQueueRelay/);
+  assert.doesNotMatch(script, /startFixedControllerTurnPreferDesktop/);
   assert.match(script, /receiptVerified/);
   assert.match(
     script,
@@ -281,7 +275,7 @@ function Get-BridgeProcessIdentity {
 test("health requires fixed-controller-only mode", async () => {
   const script = await readScript("health-check.ps1");
 
-  assert.match(script, /expectedBridgeVersion = '0\.13\.5'/);
+  assert.match(script, /expectedBridgeVersion = '0\.14\.0'/);
   assert.match(script, /expectedStateSchema = 6/);
   assert.match(script, /pendingReplies/);
   assert.match(script, /pending_fixed_relays/);

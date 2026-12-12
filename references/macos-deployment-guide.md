@@ -5,7 +5,7 @@ macOS 路线保持与 Windows 相同的固定总控安全模型：一个白名�
 ## 前提
 
 - Apple Silicon 或 Intel macOS，以及正在运行的 ChatGPT/Codex Desktop；
-- Node.js 22；
+- Node.js 22 和支持原生队列的 Codex CLI（已验证 0.177.3）；
 - `lark-cli` 已配置且 Bot/User 身份均可验证；
 - 飞书应用已启用 `im.message.receive_v1` 和所需权限；
 - 一个专门用于 Mac 飞书入口的 Desktop 原生 Codex 任务。
@@ -56,9 +56,9 @@ npm run uninstall-startup
 
 1. 健康检查中只有一个消费者，待处理计数为零；
 2. 一条白名单私聊进入精确绑定任务的新轮次；
-3. `last_transport` 为 `desktop-ipc`，且 Desktop 可见性为真；
+3. `last_transport` 为 `native-queue`，在桌面端确认这一轮可见；
 4. 对应轮次的最终回答回复到原飞书消息；
-5. 日志出现 `turn_started`、`reply_sent` 与 `relay_completed`；
+5. 日志出现 `queue_enqueued`、`turn_started`、`reply_sent` 与 `relay_completed`；
 6. 如要求无人值守，注销登录或重启后再做一次真实往返。
 
 源码测试、预检、服务健康和真实飞书往返是不同证据，不得互相替代。

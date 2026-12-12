@@ -18,8 +18,6 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
 import {
-  advanceFixedControllerOwnerBusyRetry,
-  clearFixedControllerOwnerBusyRetry,
   commandReply,
   EVENT_KEY,
   failureReceipt,
@@ -40,25 +38,23 @@ import {
   getCodexCliVersion,
   resolveCodexCli,
 } from "./codex-app-server.mjs";
-import { UNSUPPORTED_OWNER_SNAPSHOT } from "./codex-desktop-ipc.mjs";
+import { NATIVE_QUEUE, probeNativeQueue, runNativeQueueRelay } from "./native-queue.mjs";
 import {
   buildFixedControllerAppServerArgs,
   buildFixedControllerAttachmentInput,
   findFixedControllerTurnByClientMessageId,
   FIXED_CONTROLLER_RUNTIME_APPROVAL_POLICY,
   FIXED_CONTROLLER_RUNTIME_SANDBOX,
-  startFixedControllerTurnPreferDesktop,
+  startFixedControllerTurn,
   verifyFixedControllerTarget,
   waitForFixedControllerTurn,
 } from "./fixed-controller-relay.mjs";
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
-const BRIDGE_VERSION = "0.13.5";
+const BRIDGE_VERSION = "0.14.0";
 const RELAY_MODE = "fixed-controller-only";
 const FIXED_CONTROLLER_QUEUE_KEY = "__fixed_controller__";
 const START_RECONCILE_TIMEOUT_MS = 60_000;
-const DESKTOP_OWNER_BUSY_MAX_WAIT_MS = 5 * 60 * 1000;
-const DESKTOP_OWNER_BUSY_MAX_RETRIES = 300;
 const defaultRuntimeDirectory = path.join(
   homedir(),
   ".codex",
@@ -468,6 +464,7 @@ async function main() {
         threadId: config.fixedControllerThreadId,
         expectedCwd: config.codexWorkingDirectory,
       });
+      if (desktopVisibility !== "off") await probeNativeQueue(appServer, config.fixedControllerThreadId);
       targetReadable = true;
     } finally {
       await appServer.close().catch(() => {});
@@ -480,6 +477,7 @@ async function main() {
           bridgeVersion: BRIDGE_VERSION,
           codexCliVersion,
           fixedControllerRelayEnabled: true,
+          nativeQueueReadable: desktopVisibility !== "off",
           fixedControllerTargetReadable: targetReadable,
           fixedControllerDesktopVisibility: desktopVisibility,
           runtimeSandbox: FIXED_CONTROLLER_RUNTIME_SANDBOX,
@@ -509,16 +507,29 @@ async function main() {
     clientVersion: BRIDGE_VERSION,
     appServerArgs: buildFixedControllerAppServerArgs(),
   });
-  await appServer.start();
-  const target = await verifyFixedControllerTarget(appServer, {
-    threadId: config.fixedControllerThreadId,
-    expectedCwd: config.codexWorkingDirectory,
-  });
+  let target, nativeQueueReadable;
+  try {
+    await appServer.start();
+    target = await verifyFixedControllerTarget(appServer, {
+      threadId: config.fixedControllerThreadId,
+      expectedCwd: config.codexWorkingDirectory,
+    });
+    nativeQueueReadable = desktopVisibility !== "off" &&
+      await probeNativeQueue(appServer, config.fixedControllerThreadId);
+  } catch (error) {
+    await appServer.close().catch(() => {});
+    throw error;
+  }
   const targetReadable = true;
   state.fixedControllerRelay = {
     ...state.fixedControllerRelay,
     enabled: true,
     targetReadable,
+    lastDesktopLiveVisible: null,
+    lastQueueReplyAt: null,
+    lastQueuePhase: null,
+    lastTurnStartedAt: null,
+    lastTransport: null,
     targetTitle: codexThreadTitle(target),
     targetStatus: codexThreadStatus(target),
     desktopVisibilityMode: desktopVisibility,
@@ -531,9 +542,15 @@ async function main() {
   const shutdownController = new AbortController();
   let shuttingDown = false;
 
-  async function persistState() {
-    pruneState(state);
-    await writeJsonAtomic(statePath, state);
+  // Incoming events can arrive while the previous turn is still running.
+  // Serialize snapshots so an older rename cannot overwrite a dispatch marker.
+  let writes = Promise.resolve();
+  function persistState() {
+    writes = writes.catch(() => {}).then(async () => {
+      pruneState(state);
+      await writeJsonAtomic(statePath, state);
+    });
+    return writes;
   }
   await persistState();
 
@@ -567,7 +584,21 @@ async function main() {
       createdAt: Date.now(),
     };
     await persistState();
-    const result = await reply(messageId, text);
+    let result;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        result = await reply(messageId, text);
+        break;
+      } catch (error) {
+        if (attempt >= 2 || shuttingDown) throw error;
+        await abortableDelay(2000 * (attempt + 1), shutdownController.signal);
+      }
+    }
+    const relay = state.pendingFixedRelays[messageId];
+    if (relay?.verifiedQueueAnswer && relay.threadId === config.fixedControllerThreadId) {
+      state.fixedControllerRelay.lastQueueReplyAt = Date.now();
+      state.fixedControllerRelay.lastQueuePhase = "reply_sent";
+    }
     delete state.pendingReplies[messageId];
     state.processedMessageIds[messageId] = Date.now();
     const timing = messageTimings.get(messageId);
@@ -631,12 +662,13 @@ async function main() {
   }
 
   async function handleRelay(routed) {
+    if (shuttingDown) return;
     state.pendingFixedRelays ||= {};
     let record = state.pendingFixedRelays[routed.messageId];
-    const recordWasPersisted = Boolean(record);
+    const recordWasPersisted = Boolean(record && record.phase !== "received");
     let processingSent = recordWasPersisted;
-    if (!record) {
-      const prepared = await prepareRelay(routed);
+    if (!recordWasPersisted && (!record || record.threadId === config.fixedControllerThreadId)) {
+      const prepared = await prepareRelay(record?.incoming || routed);
       processingSent = prepared.processingSent;
       record = {
         chatId: routed.chatId,
@@ -646,13 +678,9 @@ async function main() {
         phase: "queued",
         startOutcomeUnknown: false,
         desktopActivationAttempted: false,
-        desktopActivationVerified: false,
-        desktopActivationAttemptCount: 0,
-        desktopDeliveryAttemptCount: 0,
-        desktopRecoveryRetryAttempted: false,
-        desktopLastDeliveryCode: null,
+        threadId: config.fixedControllerThreadId,
         receiptVerified: false,
-        createdAt: Date.now(),
+        createdAt: record?.createdAt ?? Date.now(),
         updatedAt: Date.now(),
       };
       state.pendingFixedRelays[routed.messageId] = record;
@@ -703,7 +731,7 @@ async function main() {
           if (turnFinished) return;
           processingReply = reply(
             routed.messageId,
-            "收到，已转给本地总控处理，有结果我直接告诉你。",
+            "已收到，正在等待本地总控回复。",
             "processing",
           ).catch((error) =>
             log("error", "processing_reply_failed", {
@@ -716,237 +744,137 @@ async function main() {
     try {
       const timing = messageTimings.get(routed.messageId);
       const startedAt = Date.now();
-      if (
-        !record.turnId &&
-        recordWasPersisted &&
-        record.clientUserMessageId
-      ) {
-        if (
-          record.phase === "needs_recovery" &&
-          record.startOutcomeUnknown === undefined
-        ) {
-          record.startOutcomeUnknown = true;
-        }
-        const recovered = await findFixedControllerTurnByClientMessageId(
-          appServer,
-          {
-            threadId: config.fixedControllerThreadId,
-            expectedCwd: config.codexWorkingDirectory,
-            clientUserMessageId: record.clientUserMessageId,
+      let completion;
+      const legacyRecovery = record.turnTransport !== NATIVE_QUEUE &&
+        (record.turnId || record.startOutcomeUnknown || record.phase === "needs_recovery");
+      if (record.threadId && record.threadId !== config.fixedControllerThreadId) {
+        throw Object.assign(new Error("Controller binding changed"), { code: "native_queue_binding_changed" });
+      }
+      if (record.turnTransport === NATIVE_QUEUE || (nativeQueueReadable && !legacyRecovery)) {
+        completion = await runNativeQueueRelay(appServer, {
+          threadId: config.fixedControllerThreadId,
+          expectedCwd: config.codexWorkingDirectory,
+          record,
+          signal: shutdownController.signal,
+          timeoutMs: config.codexControllerTurnTimeoutSeconds * 1000,
+          save: async (phase) => {
+            const relay = state.fixedControllerRelay;
+            relay.lastQueuePhase = phase;
+            relay.lastTransport = NATIVE_QUEUE;
+            relay.lastDesktopLiveVisible = null;
+            if (phase === "started") relay.lastTurnStartedAt = Date.now();
+            await persistState();
+            await log("info", phase === "started" ? "turn_started" : "queue_" + phase, {
+              messageId: routed.messageId, transport: NATIVE_QUEUE,
+            });
           },
-        );
-        if (recovered) {
-          record.turnId = recovered.turnId;
-          record.startOutcomeUnknown = false;
-          record.receiptVerified = true;
-          if (record.turnTransport === "desktop-ipc") {
-            record.desktopLiveVisible = true;
-          }
-          record.phase = "started";
-          record.updatedAt = Date.now();
-          await persistState();
-          await log("info", "turn_recovered", {
-            messageId: routed.messageId,
-          });
-        }
-      }
-
-      if (!record.turnId && record.startOutcomeUnknown === true) {
+        });
+        record.verifiedQueueAnswer = completion.status === "completed" && Boolean(completion.finalText);
+      } else {
+        // Recover older in-flight turns read-only. Only explicit diagnostic mode may start one.
         if (
-          fixedControllerStartReconcileExpired(
-            record,
-            Date.now(),
-            START_RECONCILE_TIMEOUT_MS,
-          )
+          !record.turnId &&
+          recordWasPersisted &&
+          record.clientUserMessageId
         ) {
-          record.phase = "delivery_unknown";
-          record.updatedAt = Date.now();
-          record.error = "turn_delivery_unknown";
-          await persistState();
-          await finishRelay(
-            routed.messageId,
-            routed.chatId,
-            record,
-            "刚才桥接在投递时中断，我无法确认这条是否已经进入本地总控。为避免重复执行，我没有自动重发；请先查看本地总控，如确认没有执行，再重新发送。",
+          if (
+            record.phase === "needs_recovery" &&
+            record.startOutcomeUnknown === undefined
+          ) {
+            record.startOutcomeUnknown = true;
+          }
+          const recovered = await findFixedControllerTurnByClientMessageId(
+            appServer,
+            {
+              threadId: config.fixedControllerThreadId,
+              expectedCwd: config.codexWorkingDirectory,
+              clientUserMessageId: record.clientUserMessageId,
+            },
           );
-          await log("error", "delivery_unknown", {
-            messageId: routed.messageId,
-          });
-          return;
+          if (recovered) {
+            record.turnId = recovered.turnId;
+            record.startOutcomeUnknown = false;
+            record.receiptVerified = true;
+            if (record.turnTransport === "desktop-ipc") {
+              record.desktopLiveVisible = true;
+            }
+            record.phase = "started";
+            record.updatedAt = Date.now();
+            await persistState();
+            await log("info", "turn_recovered", {
+              messageId: routed.messageId,
+            });
+          }
         }
-        const error = new Error("Turn start outcome is still being correlated");
-        error.code = "desktop_turn_start_outcome_unknown";
-        throw error;
-      }
 
-      if (!record.turnId) {
-        record.phase = "waiting_for_idle";
-        record.updatedAt = Date.now();
-        await persistState();
-        const execution = await startFixedControllerTurnPreferDesktop(
-          appServer,
-          {
+        if (!record.turnId && record.startOutcomeUnknown === true) {
+          if (
+            fixedControllerStartReconcileExpired(
+              record,
+              Date.now(),
+              START_RECONCILE_TIMEOUT_MS,
+            )
+          ) {
+            record.phase = "delivery_unknown";
+            record.updatedAt = Date.now();
+            record.error = "turn_delivery_unknown";
+            await persistState();
+            await finishRelay(
+              routed.messageId,
+              routed.chatId,
+              record,
+              "刚才桥接在投递时中断，我无法确认这条是否已经进入本地总控。为避免重复执行，我没有自动重发；请先查看本地总控，如确认没有执行，再重新发送。",
+            );
+            await log("error", "delivery_unknown", {
+              messageId: routed.messageId,
+            });
+            return;
+          }
+          const error = new Error("Turn start outcome is still being correlated");
+          error.code = "desktop_turn_start_outcome_unknown";
+          throw error;
+        }
+
+        if (!record.turnId) {
+          if (desktopVisibility !== "off") throw new Error("Previous dispatch cannot be confirmed");
+          const execution = await startFixedControllerTurn(appServer, {
             threadId: config.fixedControllerThreadId,
             expectedCwd: config.codexWorkingDirectory,
             input: record.input,
             clientUserMessageId: record.clientUserMessageId,
             idleTimeoutMs: config.codexControllerTurnTimeoutSeconds * 1000,
-            desktopVisibilityEnabled: desktopVisibility !== "off",
-            allowHeadlessFallback: desktopVisibility === "off",
-            desktopActivationAttempted:
-              record.desktopActivationAttempted === true,
-            desktopActivationVerified:
-              record.desktopActivationVerified === true,
-            desktopDeliveryAttemptCount: Number(
-              record.desktopDeliveryAttemptCount || 0,
-            ),
-            desktopRecoveryRetryAttempted:
-              record.desktopRecoveryRetryAttempted === true,
-            desktopLastDeliveryCode:
-              typeof record.desktopLastDeliveryCode === "string"
-                ? record.desktopLastDeliveryCode
-                : undefined,
             signal: shutdownController.signal,
-            onDesktopDeliveryAttempt: async () => {
-              record.desktopDeliveryAttemptCount =
-                Number(record.desktopDeliveryAttemptCount || 0) + 1;
-              record.desktopLastDeliveryCode = null;
-              record.receiptVerified = false;
-              record.updatedAt = Date.now();
-              await persistState();
-            },
-            onDesktopRecoveryRetryRequested: async () => {
-              record.desktopRecoveryRetryAttempted = true;
-              record.phase = "recovery_retry_requested";
-              record.updatedAt = Date.now();
-              await persistState();
-              await log("info", "desktop_recovery_retry_requested", {
-                messageId: routed.messageId,
-              });
-            },
-            onDesktopActivationRequested: async () => {
-              record.desktopActivationAttempted = true;
-              record.desktopActivationVerified = false;
-              record.desktopActivationAttemptCount =
-                Number(record.desktopActivationAttemptCount || 0) + 1;
-              record.desktopActivationStatus = "requested";
-              record.phase = "activation_requested";
-              record.updatedAt = Date.now();
-              await persistState();
-              await log("info", "desktop_activation_requested", {
-                messageId: routed.messageId,
-              });
-            },
-            onDesktopActivationVerified: async ({
-              resumed,
-              verificationAttempts,
-            }) => {
-              record.desktopActivationVerified = true;
-              record.desktopActivationStatus = "verified";
-              record.desktopActivationVerificationAttempts =
-                Number(verificationAttempts || 0);
-              record.phase = "activation_verified";
-              record.updatedAt = Date.now();
-              await persistState();
-              await log("info", "desktop_activation_verified", {
-                messageId: routed.messageId,
-                verificationAttempts:
-                  record.desktopActivationVerificationAttempts,
-                resumed: resumed === true,
-              });
-            },
-            onDesktopActivationFailed: async ({ code, resumed }) => {
-              record.desktopActivationVerified = false;
-              record.desktopActivationStatus = "failed";
-              record.desktopActivationError =
-                sanitizeBridgeDiagnostic(code).slice(0, 120);
-              record.phase = "activation_failed";
-              record.updatedAt = Date.now();
-              await persistState();
-              await log("error", "desktop_activation_failed", {
-                messageId: routed.messageId,
-                error: record.desktopActivationError,
-                resumed: resumed === true,
-              });
-            },
             onTransportDispatching: async (transport) => {
               record.turnTransport = transport;
-              record.desktopLiveVisible =
-                transport === "desktop-ipc" ? null : false;
-              record.receiptVerified = false;
               record.startOutcomeUnknown = true;
               record.phase = "dispatching";
               record.dispatchingAt = Date.now();
-              record.updatedAt = Date.now();
               await persistState();
             },
-            onTransportNotDispatched: async (transport, outcome = {}) => {
-              if (!record.turnId) {
-                const previousRecoveryRetryAttempted =
-                  record.desktopRecoveryRetryAttempted;
-                record.startOutcomeUnknown = false;
-                if (outcome.recoveryRetryReleased === true) {
-                  record.desktopRecoveryRetryAttempted = false;
-                }
-                record.desktopLastDeliveryCode =
-                  typeof outcome.code === "string" ? outcome.code : null;
-                record.phase = "waiting_for_idle";
-                record.updatedAt = Date.now();
-                try {
-                  await persistState();
-                } catch (error) {
-                  record.desktopRecoveryRetryAttempted =
-                    previousRecoveryRetryAttempted;
-                  throw error;
-                }
-              }
-            },
-          },
-        );
-        record.turnId = execution.turnId;
-        record.turnTransport = execution.transport;
-        record.desktopLiveVisible = execution.desktopLiveVisible === true;
-        record.desktopActivationAttempted =
-          execution.activationAttempted === true ||
-          record.desktopActivationAttempted === true;
-        record.desktopActivationVerified =
-          execution.activationVerified === true ||
-          record.desktopActivationVerified === true;
-        record.receiptVerified = execution.receiptVerified === true;
-        record.startOutcomeUnknown = false;
-        record.desktopLastDeliveryCode = null;
-        clearFixedControllerOwnerBusyRetry(record);
-        record.phase = "started";
-        record.updatedAt = Date.now();
-        state.fixedControllerRelay.lastTransport = execution.transport;
-        state.fixedControllerRelay.lastDesktopLiveVisible =
-          execution.desktopLiveVisible === true;
-        state.fixedControllerRelay.lastTurnStartedAt = Date.now();
-        await persistState();
-        await log("info", "turn_started", {
-          messageId: routed.messageId,
-          transport: execution.transport,
-          desktopLiveVisible: execution.desktopLiveVisible === true,
-          activationAttempted:
-            record.desktopActivationAttempted === true,
-          activationVerified:
-            record.desktopActivationVerified === true,
-          deliveryAttemptCount:
-            record.desktopDeliveryAttemptCount,
-          receiptVerified: record.receiptVerified === true,
+          });
+          record.turnId = execution.turnId;
+          record.phase = "started";
+          record.startOutcomeUnknown = false;
+          state.fixedControllerRelay.lastTransport = record.turnTransport;
+          state.fixedControllerRelay.lastDesktopLiveVisible = false;
+          state.fixedControllerRelay.lastTurnStartedAt = Date.now();
+          await persistState();
+        }
+        completion = await waitForFixedControllerTurn(appServer, {
+          threadId: config.fixedControllerThreadId,
+          expectedCwd: config.codexWorkingDirectory,
+          turnId: record.turnId,
+          timeoutMs: config.codexControllerTurnTimeoutSeconds * 1000,
+          deferDetachedDesktopStatuses:
+            record.turnTransport === "desktop-ipc" ||
+            record.desktopLiveVisible === true,
+          signal: shutdownController.signal,
         });
       }
-
-      const completion = await waitForFixedControllerTurn(appServer, {
-        threadId: config.fixedControllerThreadId,
-        expectedCwd: config.codexWorkingDirectory,
-        turnId: record.turnId,
-        timeoutMs: config.codexControllerTurnTimeoutSeconds * 1000,
-        deferDetachedDesktopStatuses:
-          record.turnTransport === "desktop-ipc" ||
-          record.desktopLiveVisible === true,
-        signal: shutdownController.signal,
-      });
+      if (record.turnTransport === NATIVE_QUEUE) {
+        state.fixedControllerRelay.lastQueuePhase = record.verifiedQueueAnswer
+          ? "reply_pending" : completion.status === "completed" ? "no_final_answer" : completion.status;
+      }
       if (timing) timing.codexMs = Date.now() - startedAt;
       const finalText =
         completion.finalText ||
@@ -964,38 +892,33 @@ async function main() {
         status: completion.status,
       });
     } catch (error) {
+      if (record.phase === "reply_pending") throw error;
       if (error?.code === "aborted" && shuttingDown) {
         await pauseForShutdown();
         return;
       }
+      if (["native_queue_delivery_unknown", "native_queue_binding_changed"].includes(error?.code)) {
+        state.fixedControllerRelay.lastQueuePhase = error.code;
+        await finishRelay(routed.messageId, routed.chatId, record,
+          "暂时无法核对原会话中的投递结果，消息仍可能执行。请查看原会话和队列，避免重复发送。");
+        return;
+      }
       if (error?.code === "turn_correlation_ambiguous") {
+        state.fixedControllerRelay.lastQueuePhase = "delivery_conflict";
         record.phase = "delivery_conflict";
         record.updatedAt = Date.now();
         record.error = "turn_correlation_ambiguous";
-        await persistState();
         await finishRelay(
           routed.messageId,
           routed.chatId,
           record,
-          "这条消息在本地总控里出现了两个同源回合，我无法安全判断哪一个才是本轮结果。本条不会继续转述；请先查看本地总控，不要直接重复发送。",
+          "这条消息在本地总控里无法唯一对应到一个回合，我无法安全判断哪一个才是本轮结果。本条不会继续转述；请先查看本地总控，不要直接重复发送。",
         );
         await log("error", "delivery_conflict", {
           messageId: routed.messageId,
         });
         return;
       }
-      const ownerBusy = error?.code === "desktop_turn_owner_busy";
-      const ownerBusyGate = ownerBusy
-        ? advanceFixedControllerOwnerBusyRetry(record, {
-            now: Date.now(),
-            maxWaitMs: Math.min(
-              DESKTOP_OWNER_BUSY_MAX_WAIT_MS,
-              config.codexControllerTurnTimeoutSeconds * 1000,
-            ),
-            maxRetries: DESKTOP_OWNER_BUSY_MAX_RETRIES,
-          })
-        : null;
-      if (!ownerBusy) clearFixedControllerOwnerBusyRetry(record);
       const correlationRecoverable = Boolean(
         !record.turnId &&
         record.clientUserMessageId &&
@@ -1006,40 +929,23 @@ async function main() {
           ].includes(error?.code)),
       );
       if (correlationRecoverable) record.startOutcomeUnknown = true;
-      record.phase = ownerBusy
-        ? ownerBusyGate.expired
-          ? "delivery_blocked"
-          : "waiting_for_idle"
-        : record.turnId || correlationRecoverable
-          ? "needs_recovery"
-          : "delivery_blocked";
+      record.phase = record.turnId || correlationRecoverable ? "needs_recovery" : "delivery_blocked";
       record.updatedAt = Date.now();
-      record.error = ownerBusyGate?.expired
-        ? "desktop_turn_owner_busy_timeout"
-        : sanitizeBridgeDiagnostic(
-            error?.code || error?.message || error,
-          ).slice(0, 500);
+      record.error = sanitizeBridgeDiagnostic(error?.code || error?.message || error).slice(0, 500);
+      if (record.turnTransport === NATIVE_QUEUE) state.fixedControllerRelay.lastQueuePhase = record.phase;
       await persistState();
-      if (ownerBusy) {
-        if (ownerBusyGate.expired) {
-          const boundedError = new Error(
-            "Desktop fixed controller owner remained busy beyond the recovery limit",
-          );
-          boundedError.code = "desktop_turn_owner_busy_timeout";
-          throw boundedError;
-        }
-        if (!(await waitBeforeRecovery(1000))) return;
-        return handleRelay({ ...routed, recovery: true });
-      }
       if (record.turnId || correlationRecoverable) {
+        turnFinished = true;
+        clearTimeout(processingTimer);
+        await processingReply;
         if (record.recoveryNotified !== true) {
           await reply(
             routed.messageId,
             record.turnId
               ? "本地总控已经收到这条消息，但我还没有取得这一轮的最终答复。桥接会继续等这一轮，不会拿旧回复代替。"
               : "这条消息的投递结果正在核对。我不会重复派发，也不会拿旧回复代替；核对后会继续回传结果。",
-            "processing",
-          );
+            "recovery",
+          ).catch(() => log("error", "recovery_notice_failed", { messageId: routed.messageId }));
           record.recoveryNotified = true;
           record.updatedAt = Date.now();
           await persistState();
@@ -1089,6 +995,7 @@ async function main() {
             bridgeVersion: BRIDGE_VERSION,
             targetReadable,
             pendingRelayCount: Object.keys(state.pendingFixedRelays).length,
+            lastQueuePhase: state.fixedControllerRelay.lastQueuePhase,
             lastTransport: state.fixedControllerRelay.lastTransport,
             lastDesktopLiveVisible:
               state.fixedControllerRelay.lastDesktopLiveVisible,
@@ -1102,25 +1009,19 @@ async function main() {
       await handleRelay(routed);
     } catch (error) {
       const receipt = failureReceipt(messageId, `relay:${routed.kind}`);
-      const protocolMismatch = error?.code === UNSUPPORTED_OWNER_SNAPSHOT;
-      const snapshotVersion = Number.isSafeInteger(error?.details?.snapshotVersion)
-        ? error.details.snapshotVersion
-        : null;
       await log("error", "message_processing_failed", {
         messageId,
         receipt,
-        ...(protocolMismatch ? { code: UNSUPPORTED_OWNER_SNAPSHOT, snapshotVersion } : {}),
         error: sanitizeBridgeDiagnostic(error?.message || error),
       });
+      // Never replace an already prepared answer with a delivery error.
+      if (state.pendingReplies[messageId] || state.processedMessageIds[messageId] ||
+          state.pendingFixedRelays[messageId]?.phase === "reply_pending") return;
       try {
         const failureText = [
-          protocolMismatch
-            ? `本地 Codex 已回应，但桥不支持它返回的会话状态协议（${snapshotVersion ?? "版本无效"}）。这条消息未投递，不需要重启或换绑会话。`
-            : "这次没有成功转给本地总控，不能报告为已处理。",
+          "这次没有成功转给本地总控，不能报告为已处理。",
           `证据编号：${receipt}`,
-          protocolMismatch
-            ? "请检查飞书桥是否有兼容更新，确认支持后再发送。"
-            : "我已经保留故障记录，请在本地 Codex 核对后再试。",
+          "请在本地 Codex 核对后再试。",
         ].join("\n");
         const failedRecord = state.pendingFixedRelays[messageId];
         if (routed.kind === "fixed-controller-relay" && failedRecord) {
@@ -1155,7 +1056,7 @@ async function main() {
       delete state.pendingFixedRelays[messageId];
       continue;
     }
-    if (!record?.chatId || !record?.input) continue;
+    if (!record?.chatId || (!record.input && !record.incoming && !record.finalText)) continue;
     void queueByKey(queues, FIXED_CONTROLLER_QUEUE_KEY, () =>
       handleRouted({
         kind: "fixed-controller-relay",
@@ -1197,9 +1098,19 @@ async function main() {
       void log("info", "event_ignored", { reason: routed.reason });
       return;
     }
-    void queueByKey(queues, FIXED_CONTROLLER_QUEUE_KEY, () =>
-      handleRouted(routed),
-    );
+    if (routed.kind === "fixed-controller-relay") {
+      const id = routed.messageId;
+      if (state.processedMessageIds[id] || state.pendingFixedRelays[id] || inFlight.has(id)) {
+        void log("info", "message_deduplicated", { messageId: id });
+        return;
+      }
+      state.pendingFixedRelays[id] = {
+        chatId: routed.chatId, incoming: routed, threadId: config.fixedControllerThreadId,
+        phase: "received", createdAt: Date.now(), updatedAt: Date.now(),
+      };
+      void persistState().catch(() => log("error", "inbox_persist_failed", { messageId: id }));
+    }
+    void queueByKey(queues, FIXED_CONTROLLER_QUEUE_KEY, () => handleRouted(routed));
   });
 
   const diagnostics = readline.createInterface({ input: listener.stderr });
@@ -1211,6 +1122,8 @@ async function main() {
         bridgeVersion: BRIDGE_VERSION,
         relayMode: RELAY_MODE,
         fixedControllerRelayEnabled: true,
+        nativeQueueReadable,
+        codexCliVersion,
         fixedControllerRelayTargetReadable: targetReadable,
         fixedControllerDesktopVisibility: desktopVisibility,
         fixedControllerRuntimeSandbox: FIXED_CONTROLLER_RUNTIME_SANDBOX,

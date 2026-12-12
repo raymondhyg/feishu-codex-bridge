@@ -4,11 +4,10 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
 
-import { bridgeProcessIdentity } from "./bridge-service.mjs";
+import { bridgeProcessIdentity, isEntryPoint } from "./bridge-service.mjs";
 
-const EXPECTED_BRIDGE_VERSION = "0.13.5";
+const EXPECTED_BRIDGE_VERSION = "0.14.0";
 const EXPECTED_STATE_SCHEMA = 6;
 const EVENT_KEY = "im.message.receive_v1";
 const runtimeDirectory = path.join(
@@ -114,6 +113,7 @@ export async function collectHealth() {
       ready &&
       ready.bridgeVersion === EXPECTED_BRIDGE_VERSION &&
       ready.relayMode === "fixed-controller-only" &&
+      ready.nativeQueueReadable === true &&
       ready.fixedControllerRelayEnabled === true &&
       ready.fixedControllerRelayTargetReadable === true &&
       ready.fixedControllerDesktopVisibility === "require" &&
@@ -136,6 +136,10 @@ export async function collectHealth() {
     fixed_controller_target_readable: ready?.fixedControllerRelayTargetReadable ?? null,
     fixed_controller_target_title: state?.fixedControllerRelay?.targetTitle ?? null,
     desktop_visibility: ready?.fixedControllerDesktopVisibility ?? null,
+    codex_cli_version: ready?.codexCliVersion ?? null,
+    native_queue_readable_at_start: ready?.nativeQueueReadable ?? null,
+    last_queue_phase: state?.fixedControllerRelay?.lastQueuePhase ?? null,
+    last_queue_reply_at: state?.fixedControllerRelay?.lastQueueReplyAt ?? null,
     last_transport: state?.fixedControllerRelay?.lastTransport ?? null,
     last_desktop_live_visible: state?.fixedControllerRelay?.lastDesktopLiveVisible ?? null,
     last_turn_started_at: state?.fixedControllerRelay?.lastTurnStartedAt ?? null,
@@ -167,7 +171,7 @@ async function main() {
   if (!result.service_healthy || (requireClean && !result.acceptance_clean)) process.exitCode = 1;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isEntryPoint(import.meta)) {
   main().catch((error) => {
     console.error(JSON.stringify({ ok: false, error: error.message }));
     process.exitCode = 1;

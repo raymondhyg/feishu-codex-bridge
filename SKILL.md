@@ -14,7 +14,7 @@ description: >-
 The Feishu/Lark Codex bridge is a lightweight two-way transport. One fixed local Codex task is
 the only brain and the remote-control entry point.
 
-External distribution baseline: **v0.13.5, fixed-controller-only, Windows + macOS**.
+External distribution baseline: **v0.14.0, fixed-controller-only, Windows + macOS**.
 
 The external baseline identifies the new-install, preserve-config upgrade, and
 recoverable repair package. The source-computer
@@ -43,9 +43,9 @@ summary, recommendation, or routing decision. Only `/help` and `/status` are
 handled locally as transport diagnostics. Old-looking inputs such as `/codex`,
 `/tasks`, `CJ-*`, `确认`, and `取消` are ordinary controller input.
 
-The fixed controller runs with one static user-authorized envelope:
-`danger-full-access` and approval policy `never`. The relay never varies cwd,
-permissions, model, instructions, or target based on message content.
+The bridge App Server uses a static local configuration. Native queued input
+inherits the bound Desktop controller's permissions, model and approvals.
+Never override them with message content or assume they match the bridge.
 Normal deployment also requires Desktop-visible delivery. Headless App Server
 fallback is disabled unless an operator explicitly selects diagnostic mode.
 The bridge startup task does not prove Codex Desktop or the fixed-thread owner
@@ -123,8 +123,9 @@ For a fresh computer, also read `README-FIRST.md` and the platform guide:
 - `scripts/bridge-process-identity.ps1`: shared Windows PID identity check used
   by start, stop, and health so a reused PID cannot impersonate the bridge.
 - `scripts/fixed-controller-relay.mjs`: exact fixed-thread turn lifecycle.
-- `scripts/codex-desktop-ipc.mjs`: preferred visible Codex Desktop transport.
-- `scripts/codex-app-server.mjs`: narrow App Server fallback and status client.
+- `scripts/codex-desktop-ipc.mjs`: exact Desktop link and legacy diagnostics.
+- `scripts/codex-app-server.mjs`: App Server protocol client.
+- `scripts/native-queue.mjs`: enqueue, activation and reply correlation.
 - `scripts/controller-thread-tool.mjs`: optional controller-side `list`, `read`,
   and exact `send-and-wait`; it is not part of the daemon's ordinary path.
 - `scripts/configure-fixed-controller-relay.mjs`: canonicalize or rebind the
@@ -165,12 +166,12 @@ A healthy current service must report:
 
 - `ok: true`;
 - `service_healthy: true`;
-- `bridge_version: 0.13.5` after deployment;
+- `bridge_version: 0.14.0` after deployment;
 - `bridge_pid_identity: bridge`;
 - `state_schema: 6`;
 - `relay_mode: fixed-controller-only`;
 - `fixed_controller_target_readable: true`;
-- `desktop_visibility: require`;
+- `desktop_visibility: require` and `native_queue_readable_at_start: true`;
 - `active_consumers: 1`;
 - pending counts separately. For install/upgrade acceptance, run
   `health-check.ps1 -RequireClean -WaitSeconds 60` and require
@@ -199,58 +200,20 @@ If `event status` still shows an orphan after the bridge has exited, run
 `lark-cli event stop --all`, verify zero consumers, and start once. Do not use a
 forced kill for normal recovery.
 
-## Desktop Delivery Failure Recovery
+## Native queue recovery
 
-Codex Desktop 26.825 upgraded `thread-follower-start-turn` from wire version 1
-to version 2 and replaced `turnStartParams` with `turnStart.request/context`.
-The bridge must try the v2 owner request first. It may use the v1 owner request
-only after v2 returned the explicit `no-client-found / not_dispatched` result;
-timeouts or unknown outcomes never permit a protocol fallback. If both versions
-return explicit non-dispatch, classify the result as
-`desktop_ipc_no_turn_handler`, not as an owner change.
+Use the configured CLI with experimental API support. In normal mode the
+daemon checks the exact thread and cwd, reads queue and full turn pages,
+then persists the dispatch boundary before a single `thread/queue/add`.
+Keep the Feishu message ID as the client user message ID. When still pending
+after 12 seconds, request the exact desktop link at most once. Opening the link
+does not prove receipt. Never resume the controller in a second process.
 
-When a local Desktop message cannot be delivered to the fixed controller, treat
-loss of the active controller context as the first recovery hypothesis.
-
-Recovery order:
-
-1. Resolve the exact privately bound controller thread ID. Any user-visible
-   title or spoken alias is only a human label and never a routing key.
-2. Only after the first attempt returns
-   `desktop_ipc_no_owner / not_dispatched`, open
-   `codex://threads/<exact-private-id>` through the registered Windows protocol.
-   The title is only a human confirmation label and must never replace exact-ID
-   routing.
-3. Do not treat the protocol launch as activation proof. Poll the Desktop IPC
-   owner snapshot for that exact thread and require a verified owner before any
-   retry.
-4. Retry the original failed message unchanged at most once, preserving the
-   same input array, attachment and local-image references,
-   `clientUserMessageId`, permissions, deduplication, and FIFO position. Do not
-   re-enqueue, summarize, rewrite, or create a replacement/hidden thread.
-   If the bridge restarts after `activation_requested` but before
-   `activation_verified`, re-verify only the exact owner without opening the
-   protocol a second time; fail closed if that proof cannot be restored.
-5. Keep activation and receipt evidence separate:
-   `activation_requested -> activation_verified -> dispatching ->
-   turn_start_receipt_verified`. The internal `receiptVerified` field means only
-   that the exact start returned a turn ID; activation and a start receipt are
-   not the final turn result.
-6. Never activate after an unknown dispatch outcome, an owner-busy or
-   owner-changed result, or when this message has already consumed its persisted
-   recovery-dispatch allowance. Consume that allowance immediately before the
-   Desktop IPC write marker, not while checking whether the owner is ready.
-   Owner-busy checks may keep the same FIFO position only within the smaller of
-   the controller timeout and five minutes, with a 300-check hard cap; they do
-   not consume the allowance or dispatch a duplicate turn.
-7. If activation or receipt cannot be verified, preserve the failure record
-   until the correlated failure reply is confirmed, then close the pending
-   record cleanly. Do not leave a processed message counted as pending, retry
-   indefinitely, fan out the message, or claim it was delivered.
-
-This is a recovery path for a failed local delivery. It does not change the
-ordinary fixed-controller-only route and does not authorize switching to a
-different thread by title, recency, workspace, or semantic similarity.
+After an uncertain write, check the queue and history without resubmitting.
+Only a completed turn with a single matching user input and an explicit
+final answer may supply reply text. Confirm the reply against the original
+message. Check Desktop visibility separately. An unavailable queue requires
+checking the CLI, app and binding. Do not switch to the old IPC delivery path.
 
 ## Change And Rebind Gate
 
@@ -284,34 +247,10 @@ Desktop task-creation path.
 
 ## External Package Evidence
 
-As of 2026-09-20 for v0.13.0:
-
-- current-only syntax and cross-platform PowerShell parse checks: verified;
-- current-only automated tests: 121 passed, 2 Windows-runtime tests skipped on macOS;
-- the portable builder uses a 50-file current-only allowlist, external
-  guides/readme/hash/manifest, extracted dependency install, syntax check, test
-  run, and one complete Windows/macOS ZIP whose extracted file set is verified;
-- the same ZIP supports clean install, preserve-config upgrade, and recoverable
-  repair installation; the latter two archive old public source and retain the
-  receiving device's private config/state rather than merging unknown edits;
-- v0.13.0 retains the bounded inactive-controller recovery contract: only a
-  confirmed `desktop_ipc_no_owner / not_dispatched` result may request the exact
-  private thread deep link, verify the Desktop owner, and retry the identical
-  envelope once;
-- external-content scanning rejects personalized labels, literal Windows user
-  profile paths, and literal private Codex thread URIs before publication;
-- no private runtime, credentials, auth data, message content, or full private
-  IDs are part of the package;
-- the package manifest declares an external Windows/macOS fixed-controller audience;
-- macOS has clean health and a real P2P round trip on the source device; Windows
-  runtime and receiving-device acceptance remain separate release gates;
-- bot/user identity, Desktop owner, preflight, one-consumer health, Feishu live
-  round trip, resource read-backs, reboot, FIFO, attachments, and interrupted
-  recovery must be proven separately on each receiving device.
-
-Do not use source-computer runtime state to promote or reject the external
-package. Package verification and receiving-device operational acceptance are
-separate evidence lanes.
+Verify the clean archive, SHA-256, manifest and extracted tests. Keep private
+runtime data on the receiving machine. A working installation requires a real
+P2P round trip and a visible turn on that machine. Report untested platforms
+explicitly. Reboot and additional attachment checks may follow separately.
 
 ## Historical Boundary
 

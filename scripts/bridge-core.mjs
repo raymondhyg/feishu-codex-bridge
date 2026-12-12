@@ -56,22 +56,10 @@ export function pruneState(state, now = Date.now()) {
   state.pendingFixedRelays = Object.fromEntries(
     Object.entries(state.pendingFixedRelays || {})
       .filter(([, relay]) => {
+        if (relay?.threadId && relay?.phase) return true;
         const updatedAt = Number(relay?.updatedAt ?? relay?.createdAt);
         return Number.isFinite(updatedAt) && updatedAt >= relayCutoff;
-      })
-      .sort(
-        (a, b) =>
-          Number(b[1]?.updatedAt ?? b[1]?.createdAt) -
-          Number(a[1]?.updatedAt ?? a[1]?.createdAt),
-      )
-      .slice(0, 100),
-  );
-  state.pendingReplies = Object.fromEntries(
-    Object.entries(state.pendingReplies || {})
-      .sort(
-        (a, b) => Number(b[1]?.createdAt || 0) - Number(a[1]?.createdAt || 0),
-      )
-      .slice(0, 100),
+      }),
   );
   state.lastLatencyByChat = Object.fromEntries(
     Object.entries(state.lastLatencyByChat || {})
@@ -178,6 +166,7 @@ export function commandReply(command, options = {}) {
       `本地总控：${options.targetReadable ? "已绑定且可读" : "当前不可读"}`,
       `等待恢复或回复：${Number(options.pendingRelayCount || 0)} 条`,
       `最近通道：${options.lastTransport || "尚无记录"}`,
+      `原生队列：${options.lastQueuePhase || "本次启动后暂无记录"}`,
       `桌面可见：${options.lastDesktopLiveVisible === true ? "是" : options.lastDesktopLiveVisible === false ? "否" : "尚无记录"}`,
     ].join("\n");
   }

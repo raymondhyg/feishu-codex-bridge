@@ -83,6 +83,8 @@ $files = @(
     'scripts/controller-thread-transport.mjs',
     'scripts/fixed-controller-relay.mjs',
     'scripts/fixed-controller-relay.test.mjs',
+    'scripts/native-queue.mjs',
+    'scripts/native-queue.test.mjs',
     'scripts/health-check.mjs',
     'scripts/health-check.ps1',
     'scripts/install-startup-task.ps1',
@@ -103,7 +105,7 @@ $files = @(
 
 $actualSourceFiles = @(
     Get-ChildItem -LiteralPath $SourceRoot -Recurse -File -Force |
-        Where-Object { $_.FullName -notmatch '\\(?:node_modules|\.git)\\' } |
+        Where-Object { $_.FullName -notmatch '\\(?:node_modules|\.git)(?:\\|$)' } |
         ForEach-Object {
             $_.FullName.Substring($SourceRoot.Length + 1).Replace('\', '/')
         } |

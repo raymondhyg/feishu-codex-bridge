@@ -99,7 +99,7 @@ function buildTextInput(text) {
   return { type: "text", text, text_elements: [] };
 }
 
-function normalizeInput(input) {
+export function normalizeInput(input) {
   if (typeof input === "string") {
     if (!input.trim()) throw new TypeError("input text must not be empty");
     return [buildTextInput(input)];

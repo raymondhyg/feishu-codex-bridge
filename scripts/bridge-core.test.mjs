@@ -58,6 +58,18 @@ test("state contains only relay-owned fields", () => {
   assert.equal(initialState().version, 6);
 });
 
+test("durable inbox keeps FIFO and never drops unfinished records at the history cap", () => {
+  const state = initialState();
+  for (let n = 0; n < 105; n++) {
+    state.pendingFixedRelays["om_" + n] = { phase: "received", threadId: "target", createdAt: n };
+    state.pendingReplies["om_" + n] = { createdAt: n };
+  }
+  pruneState(state);
+  assert.equal(Object.keys(state.pendingFixedRelays).length, 105);
+  assert.equal(Object.keys(state.pendingFixedRelays)[0], "om_0");
+  assert.equal(Object.keys(state.pendingReplies).length, 105);
+});
+
 test("state migration drops hidden conversation and job-era fields", () => {
   const migrated = normalizeState({
     version: 4,

@@ -149,6 +149,7 @@ export class CodexAppServerClient {
       method: "initialize",
       id: 0,
       params: {
+        capabilities: { experimentalApi: true },
         clientInfo: {
           name: "lark_codex_bridge",
           title: "Lark Codex Bridge",

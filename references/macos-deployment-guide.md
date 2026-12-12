@@ -6,13 +6,15 @@ macOS 路线保持与 Windows 相同的固定总控安全模型：一个白名�
 
 - Apple Silicon 或 Intel macOS，以及正在运行的 ChatGPT/Codex Desktop；
 - Node.js 22 和支持原生队列的 Codex CLI（已验证 0.177.3）；
-- `lark-cli` 已配置且 Bot/User 身份均可验证；
+- `lark-cli` 已配置，机器人在线，已核实唯一允许的发送者；
 - 飞书应用已启用 `im.message.receive_v1` 和所需权限；
 - 一个专门用于 Mac 飞书入口的 Desktop 原生 Codex 任务。
 
 当前实机发现：`lark-cli 1.0.96` 在 macOS 26.6.2 上可能被系统以退出码 137 终止；`1.0.95` 已通过本机配置、身份、事件消费和真实往返验收。版本兼容性应在每台接收设备单独核实，不把该观察写成所有 Mac 的固定版本要求。
 
 ## 安装与绑定
+
+默认使用已在线验证的个人账号确认白名单。已有当前应用下经本人核实的唯一 open_id 时，可仅为 `prepare-macos.mjs` 进程设置 `LARK_BRIDGE_VERIFIED_SENDER_ID`，避免为基础私聊额外办理个人 OAuth。不得从第一条来信、其他应用或过期登录资料推断。使用个人资源时另行授权。
 
 在 `scripts` 目录运行：
 
@@ -60,5 +62,7 @@ npm run uninstall-startup
 4. 对应轮次的最终回答回复到原飞书消息；
 5. 日志出现 `queue_enqueued`、`turn_started`、`reply_sent` 与 `relay_completed`；
 6. 如要求无人值守，注销登录或重启后再做一次真实往返。
+
+健康检查的 `bridge_waiting` 和 `native_waiting` 分别统计本地等待和已入队尚未看到新回合的消息。`bridge_wait_ms` 和 `native_wait_ms` 分别显示最长等待时间，空队列返回 null。`last_activation_result` 只描述唤起请求，窗口可见性需独立确认。
 
 源码测试、预检、服务健康和真实飞书往返是不同证据，不得互相替代。

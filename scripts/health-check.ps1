@@ -30,7 +30,7 @@ if ($WaitSeconds -gt 0) {
     $lastOutput
     exit $lastExitCode
 }
-$expectedBridgeVersion = '0.14.0'
+$expectedBridgeVersion = '0.14.1'
 $expectedStateSchema = 6
 
 $scriptDirectory = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -107,6 +107,29 @@ $fixedState = if ($null -ne $stateRecord) {
     $null
 }
 
+$bridgeWaiting = 0
+$nativeWaiting = 0
+$bridgeWaitMs = $null
+$nativeWaitMs = $null
+$nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+if ($pendingRelayCount -gt 0) {
+    foreach ($entry in $stateRecord.pendingFixedRelays.PSObject.Properties) {
+        $record = $entry.Value
+        if ($record.phase -in @('received', 'queued', 'waiting_for_desktop')) {
+            $bridgeWaiting++
+            if ($null -ne $record.createdAt) {
+                $bridgeWaitMs = [Math]::Max([long]$bridgeWaitMs, ($nowMs - [long]$record.createdAt))
+            }
+        }
+        if ($record.submissionId -and -not $record.turnId -and $record.phase -ne 'reply_pending') {
+            $nativeWaiting++
+            if ($null -ne $record.enqueuedAt) {
+                $nativeWaitMs = [Math]::Max([long]$nativeWaitMs, ($nowMs - [long]$record.enqueuedAt))
+            }
+        }
+    }
+}
+
 $serviceHealthy = (
     $consumer.Count -eq 1 -and
     $null -ne $pidValue -and
@@ -145,6 +168,13 @@ $result = [ordered]@{
     desktop_visibility = $readyRecord.fixedControllerDesktopVisibility
     codex_cli_version = $readyRecord.codexCliVersion
     native_queue_readable_at_start = $readyRecord.nativeQueueReadable
+    bridge_waiting = $bridgeWaiting
+    bridge_wait_ms = $bridgeWaitMs
+    native_waiting = $nativeWaiting
+    native_wait_ms = $nativeWaitMs
+    last_bridge_wait_ms = $fixedState.lastBridgeWaitMs
+    last_native_wait_ms = $fixedState.lastNativeWaitMs
+    last_activation_result = $fixedState.lastActivationResult
     last_queue_phase = $fixedState.lastQueuePhase
     last_queue_reply_at = $fixedState.lastQueueReplyAt
     last_transport = $fixedState.lastTransport

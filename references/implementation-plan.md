@@ -14,7 +14,7 @@ preflight, health, and real Feishu acceptance.
 
 Package verification does not prove receiving-device runtime acceptance.
 
-## v0.14.0
+## v0.14.1
 
 1. Verify the exact desktop link and the native queue with isolated clients.
 2. Ship one Windows/macOS ZIP after checking queue correlation, recovery,
@@ -25,3 +25,8 @@ Package verification does not prove receiving-device runtime acceptance.
 
 Startup checks prove read access. Only a matching user message and completed
 turn can supply reply text. A launch request never proves Desktop visibility.
+
+For busy delivery, start a local wait and submit two different messages
+before it ends. Verify the local final answer survives and both messages
+produce distinct later turns with exactly one final reply each. Check
+recovery after a restart. A desktop navigation request alone is unverified.

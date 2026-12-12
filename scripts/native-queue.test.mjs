@@ -18,6 +18,7 @@ function fixture() {
       calls.push(method);
       assert.equal(params.threadId, threadId);
       if (method === "thread/read") return { thread: data.thread };
+      if (method === "thread/metadata/list") return { data: [] };
       if (method === "thread/queue/list") return { data: data.queued };
       if (method === "thread/turns/list") {
         assert.equal(params.itemsView, "full");
@@ -71,6 +72,24 @@ test("wrong workspace or changed binding cannot enqueue", async () => {
   opts.record.threadId = "other";
   await assert.rejects(run(), { code: "native_queue_binding_changed" });
   assert(!calls.includes("thread/queue/add"));
+});
+
+test("legacy reads use full items without calling unsupported metadata RPC", async () => {
+  const { data, run, calls } = fixture();
+  data.thread.historyMode = "legacy";
+  data.turns = [turn];
+  assert.equal((await run()).finalText, "answer");
+  assert(!calls.includes("thread/metadata/list"));
+});
+
+test("explicitly unavailable paginated metadata cannot certify an answer", async () => {
+  const { data, run, server } = fixture();
+  data.thread.historyMode = "paginated";
+  data.turns = [turn];
+  const request = server.request;
+  server.request = async (m, p) => m !== "thread/metadata/list" ? request(m, p) :
+    { data: [], unavailableTurnIds: [turn.id] };
+  await assert.rejects(run(), { code: "turn_correlation_ambiguous" });
 });
 
 test("lost add response recovers pending submission across restart without re-enqueue", async () => {
@@ -152,4 +171,80 @@ test("activation failures and shutdown preserve the one-write limit", async () =
   await assert.rejects(run(), { code: "aborted" });
   assert.equal(launches, 1);
   assert(!calls.concat(f.calls).includes("thread/queue/add"));
+});
+
+test("unfinished Desktop work stays local through changes in detached status", async () => {
+  const { run, server, saved, calls, opts } = fixture();
+  const request = server.request;
+  let reads = 0;
+  server.request = async (m, p) => {
+    if (m === "thread/turns/list" && reads < 5) {
+      const status = ["inProgress", "interrupted", "completed", "completed", "completed"][reads++];
+      return { data: [{ id: reads > 3 ? "later" : "local", status, completedAt: null, items: [] }] };
+    }
+    if (m === "thread/queue/add") assert.equal(reads, 5);
+    return request(m, p);
+  };
+  assert.equal((await run()).finalText, "answer");
+  assert.equal(saved[0].phase, "waiting_for_desktop");
+  assert.equal(opts.record.historyAnchor, "later");
+  assert.equal(calls.filter(m => m === "thread/queue/add").length, 1);
+});
+
+test("busy timeout and shutdown never enqueue or launch", async () => {
+  for (const abort of [true, false]) {
+    const { run, data, opts, calls } = fixture();
+    data.turns = [{ id: "local", status: "interrupted", completedAt: null, items: [] }];
+    const controller = new AbortController();
+    opts.signal = controller.signal;
+    opts.timeoutMs = abort ? 500 : 0;
+    opts.save = async () => { if (abort) controller.abort(); };
+    await assert.rejects(run(), { code: abort ? "aborted" : "desktop_busy_before_dispatch" });
+    assert(!calls.includes("thread/queue/add"));
+    assert(!opts.record.desktopActivationAttempted);
+  }
+});
+
+test("a confirmed interruption releases the queue", async () => {
+  const { run, data, opts } = fixture();
+  data.turns = [{ id: "local", status: "interrupted", completedAt: 23, items: [] }];
+  assert.equal((await run()).finalText, "answer");
+  assert.equal(opts.record.historyAnchor, "local");
+});
+
+test("never attribute an earlier tool, previous turn or steered input to Feishu", async () => {
+  for (const invalid of [
+    { ...turn, id: "anchor" },
+    { ...turn, items: [{ type: "commandExecution" }, user, final] },
+    { ...turn, items: [final, user] },
+    { ...turn, metadata: { data: [{ record: { type: "steer" } }] } },
+  ]) {
+    const { run, data, opts, calls } = fixture();
+    opts.record.historyAnchor = "anchor";
+    opts.record.dispatchingAt = Date.now();
+    data.turns = [invalid];
+    await assert.rejects(run(), { code: "turn_correlation_ambiguous" });
+    assert(!calls.includes("thread/queue/add"));
+  }
+});
+
+test("no activation while a local turn starts after enqueue", async () => {
+  const { run, data, opts, saved } = fixture();
+  data.queued = [submission];
+  data.turns = [{ id: "local", status: "inProgress", items: [] }];
+  opts.timeoutMs = 0;
+  await assert.rejects(run(), { code: "native_queue_wait_timeout" });
+  assert.deepEqual(saved.map(s => s.phase), ["enqueued"]);
+});
+
+test("a later metadata page can disclose a steer omitted by full history", async () => {
+  const { server, data, run, calls } = fixture();
+  data.turns = [turn];
+  data.thread.historyMode = "paginated";
+  const request = server.request;
+  server.request = async (m, p) => m !== "thread/metadata/list" ? request(m, p) :
+    p.cursor ? { data: [{ turnId: turn.id, record: { type: "steer" } }] } :
+      { data: [], nextCursor: "more" };
+  await assert.rejects(run(), { code: "turn_correlation_ambiguous" });
+  assert(!calls.includes("thread/queue/add"));
 });

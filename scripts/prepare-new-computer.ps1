@@ -58,16 +58,19 @@ if ([string]::IsNullOrWhiteSpace($larkCliExecutable)) {
 }
 
 $auth = & $larkCliExecutable auth status --verify --json | ConvertFrom-Json
-if ($auth.identities.bot.status -ne 'ready') {
+if ($auth.identities.bot.status -ne 'ready' -or $auth.identities.bot.verified -eq $false) {
     throw "Bot identity is not ready: $($auth.identities.bot.message)"
 }
-if ($auth.identities.user.status -ne 'ready') {
-    throw 'User identity is not ready. Personal Docs, Drive, Tasks, VC, Minutes, and Note operations require user OAuth.'
-}
+$userReady = $auth.identities.user.status -eq 'ready' -and $auth.verified -ne $false
 if ([string]::IsNullOrWhiteSpace($AllowedSenderId)) {
+    if (-not $userReady) {
+        throw 'Supply a privately verified sender for this bot app or sign in to identify the sender.'
+    }
     $AllowedSenderId = [string]$auth.identities.user.openId
+} elseif ($userReady -and $auth.identities.user.openId -and $AllowedSenderId -cne $auth.identities.user.openId) {
+    throw 'Explicit sender differs from the signed-in user.'
 }
-if (-not $AllowedSenderId.StartsWith('ou_')) {
+if ($AllowedSenderId -cnotmatch '^ou_[A-Za-z0-9_-]+$') {
     throw 'Allowed sender open_id is unavailable.'
 }
 
@@ -181,7 +184,7 @@ try {
     ok = $true
     relay_mode = 'fixed-controller-only'
     bot_identity_ready = $true
-    user_oauth_identity_ready = $true
+    user_oauth_identity_ready = $userReady
     required_companion_skills_present = $true
     desktop_native_controller_readback_asserted = $true
     fixed_controller_preflight_passed = $true

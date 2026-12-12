@@ -51,7 +51,7 @@ import {
 } from "./fixed-controller-relay.mjs";
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
-const BRIDGE_VERSION = "0.14.0";
+const BRIDGE_VERSION = "0.14.1";
 const RELAY_MODE = "fixed-controller-only";
 const FIXED_CONTROLLER_QUEUE_KEY = "__fixed_controller__";
 const START_RECONCILE_TIMEOUT_MS = 60_000;
@@ -460,11 +460,11 @@ async function main() {
     let targetReadable = false;
     try {
       await appServer.start();
-      await verifyFixedControllerTarget(appServer, {
+      const target = await verifyFixedControllerTarget(appServer, {
         threadId: config.fixedControllerThreadId,
         expectedCwd: config.codexWorkingDirectory,
       });
-      if (desktopVisibility !== "off") await probeNativeQueue(appServer, config.fixedControllerThreadId);
+      if (desktopVisibility !== "off") await probeNativeQueue(appServer, config.fixedControllerThreadId, target.historyMode);
       targetReadable = true;
     } finally {
       await appServer.close().catch(() => {});
@@ -515,7 +515,7 @@ async function main() {
       expectedCwd: config.codexWorkingDirectory,
     });
     nativeQueueReadable = desktopVisibility !== "off" &&
-      await probeNativeQueue(appServer, config.fixedControllerThreadId);
+      await probeNativeQueue(appServer, config.fixedControllerThreadId, target.historyMode);
   } catch (error) {
     await appServer.close().catch(() => {});
     throw error;
@@ -528,6 +528,9 @@ async function main() {
     lastDesktopLiveVisible: null,
     lastQueueReplyAt: null,
     lastQueuePhase: null,
+    lastActivationResult: null,
+    lastBridgeWaitMs: null,
+    lastNativeWaitMs: null,
     lastTurnStartedAt: null,
     lastTransport: null,
     targetTitle: codexThreadTitle(target),
@@ -762,7 +765,22 @@ async function main() {
             relay.lastQueuePhase = phase;
             relay.lastTransport = NATIVE_QUEUE;
             relay.lastDesktopLiveVisible = null;
-            if (phase === "started") relay.lastTurnStartedAt = Date.now();
+            if (phase === "dispatching" || phase === "waiting_for_desktop") {
+              relay.lastActivationResult = "not_requested";
+              relay.lastNativeWaitMs = null;
+              relay.lastBridgeWaitMs = null;
+            }
+            if (record.dispatchingAt && record.createdAt) {
+              relay.lastBridgeWaitMs = Math.max(0, record.dispatchingAt - record.createdAt);
+            }
+            if (record.desktopActivationAttempted) {
+              relay.lastActivationResult = record.activationFailed ? "launch_failed" : "requested_unverified";
+            }
+            if (phase === "started") {
+              relay.lastTurnStartedAt = Date.now();
+              relay.lastNativeWaitMs = record.enqueuedAt
+                ? Math.max(0, relay.lastTurnStartedAt - record.enqueuedAt) : null;
+            }
             await persistState();
             await log("info", phase === "started" ? "turn_started" : "queue_" + phase, {
               messageId: routed.messageId, transport: NATIVE_QUEUE,
@@ -903,6 +921,12 @@ async function main() {
           "暂时无法核对原会话中的投递结果，消息仍可能执行。请查看原会话和队列，避免重复发送。");
         return;
       }
+      if (error?.code === "desktop_busy_before_dispatch") {
+        state.fixedControllerRelay.lastQueuePhase = error.code;
+        await finishRelay(routed.messageId, routed.chatId, record,
+          "等待桌面上一轮结束已超时，这条消息没有入队。请查看绑定会话，待上一轮结束后再发。");
+        return;
+      }
       if (error?.code === "turn_correlation_ambiguous") {
         state.fixedControllerRelay.lastQueuePhase = "delivery_conflict";
         record.phase = "delivery_conflict";
@@ -912,7 +936,7 @@ async function main() {
           routed.messageId,
           routed.chatId,
           record,
-          "这条消息在本地总控里无法唯一对应到一个回合，我无法安全判断哪一个才是本轮结果。本条不会继续转述；请先查看本地总控，不要直接重复发送。",
+          "无法确认这条消息独立开启了新一轮，已停止转述。请查看绑定会话，避免重复发送。",
         );
         await log("error", "delivery_conflict", {
           messageId: routed.messageId,

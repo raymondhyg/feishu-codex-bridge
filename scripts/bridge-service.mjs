@@ -67,7 +67,8 @@ export async function bridgeProcessIdentity(pid, options = {}) {
   const result = await runner("/bin/ps", ["-p", String(pid), "-o", "command="]);
   if (result.code !== 0 || !result.stdout.trim()) return "absent";
   const command = result.stdout.trim();
-  const expectedBridge = path.resolve(options.bridgeScript || bridgeScript);
+  // This /bin/ps adapter always parses a macOS command, including in Windows tests.
+  const expectedBridge = path.posix.resolve(options.bridgeScript || bridgeScript);
   const paths = [expectedBridge];
   if (expectedBridge.startsWith("/private/var/")) {
     const alias = expectedBridge.slice("/private".length);

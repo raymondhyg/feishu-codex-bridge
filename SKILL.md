@@ -14,7 +14,7 @@ description: >-
 The Feishu/Lark Codex bridge is a lightweight two-way transport. One fixed local Codex task is
 the only brain and the remote-control entry point.
 
-External distribution baseline: **v0.14.0, fixed-controller-only, Windows + macOS**.
+External distribution baseline: **v0.14.1, fixed-controller-only, Windows + macOS**.
 
 The external baseline identifies the new-install, preserve-config upgrade, and
 recoverable repair package. The source-computer
@@ -103,6 +103,10 @@ authorize the daemon to interpret, route, monitor, or report business work.
 
 ## Required Companion Skills
 
+Transport requires a ready bot and a verified sender for this exact app.
+Use personal OAuth for sender discovery when needed and for personal resource
+operations. Never infer trust from an incoming message or expired credentials.
+
 Before external operation, read `lark-shared`, `lark-event`, and `lark-im` for
 transport identity, consumer lifecycle, replies, and attachments. If the fixed
 controller will work with personal Feishu resources, it must also read the
@@ -166,7 +170,7 @@ A healthy current service must report:
 
 - `ok: true`;
 - `service_healthy: true`;
-- `bridge_version: 0.14.0` after deployment;
+- `bridge_version: 0.14.1` after deployment;
 - `bridge_pid_identity: bridge`;
 - `state_schema: 6`;
 - `relay_mode: fixed-controller-only`;
@@ -204,13 +208,14 @@ forced kill for normal recovery.
 
 Use the configured CLI with experimental API support. In normal mode the
 daemon checks the exact thread and cwd, reads queue and full turn pages,
-then persists the dispatch boundary before a single `thread/queue/add`.
+waits for two consistent idle history samples, then persists the dispatch boundary before a single `thread/queue/add`.
 Keep the Feishu message ID as the client user message ID. When still pending
-after 12 seconds, request the exact desktop link at most once. Opening the link
+after 12 seconds with no unfinished Desktop turn, request the exact desktop link at most once. Opening the link
 does not prove receipt. Never resume the controller in a second process.
 
 After an uncertain write, check the queue and history without resubmitting.
-Only a completed turn with a single matching user input and an explicit
+Reject existing turns, steered input and work preceding the matching user message.
+Only a new completed turn with a single matching first input and an explicit
 final answer may supply reply text. Confirm the reply against the original
 message. Check Desktop visibility separately. An unavailable queue requires
 checking the CLI, app and binding. Do not switch to the old IPC delivery path.

@@ -22,7 +22,25 @@ function run(command, args) {
   });
 }
 
-async function verifiedUserOpenId() {
+export function resolveSender(status, explicitId = "") {
+  const bot = status?.identities?.bot;
+  if (bot?.status !== "ready" || (bot.verified ?? status.verified) !== true) {
+    throw new Error("A verified bot identity is required");
+  }
+  const user = status.identities.user;
+  const userReady = user?.status === "ready" && status.verified === true;
+  const verifiedId = userReady ? user.openId : "";
+  if (explicitId && verifiedId && explicitId !== verifiedId) {
+    throw new Error("Explicit sender differs from the signed-in user");
+  }
+  const allowedSenderId = explicitId || verifiedId;
+  if (!/^ou_[A-Za-z0-9_-]+$/.test(allowedSenderId || "")) {
+    throw new Error("Verify one sender for this app or sign in to identify the sender");
+  }
+  return { allowedSenderId, userReady };
+}
+
+async function verifiedSender() {
   const result = await run("lark-cli", ["auth", "status", "--json", "--verify"]);
   let status;
   try {
@@ -30,11 +48,8 @@ async function verifiedUserOpenId() {
   } catch {
     throw new Error("lark-cli returned invalid identity status");
   }
-  const openId = String(status?.identities?.user?.openId || "").trim();
-  if (result.code !== 0 || status?.verified !== true || status?.identities?.bot?.status !== "ready" || status?.identities?.user?.status !== "ready" || !/^ou_[A-Za-z0-9_-]+$/.test(openId)) {
-    throw new Error("Verified bot and user identities are required before Mac setup");
-  }
-  return openId;
+  if (result.code !== 0) throw new Error("Could not verify bot identity");
+  return resolveSender(status, process.env.LARK_BRIDGE_VERIFIED_SENDER_ID);
 }
 
 async function resolveExecutable(name) {
@@ -78,7 +93,7 @@ async function main() {
   if (process.platform !== "darwin") throw new Error("Mac setup requires macOS");
   const threadId = String(process.argv[2] || "").trim();
   const workingDirectory = String(process.argv[3] || "").trim();
-  const allowedSenderId = await verifiedUserOpenId();
+  const { allowedSenderId, userReady } = await verifiedSender();
   const [codexCliScript, larkCliScript] = await Promise.all([
     resolveExecutable("codex"),
     resolveExecutable("lark-cli"),
@@ -104,6 +119,8 @@ async function main() {
     ok: true,
     status: "configured",
     sender_count: 1,
+    bot_identity_ready: true,
+    user_oauth_identity_ready: userReady,
     fixed_controller_bound: true,
     controller_cwd_verified_absolute: true,
     private_config_path: configPath,

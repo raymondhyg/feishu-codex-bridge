@@ -14,18 +14,20 @@
 - 飞书：在你的组织里准备一个自建应用，启用机器人、私聊收发权限和 `im.message.receive_v1` 长连接事件。发布或审批通过后，让你的账号能私聊它，并按部署说明核验 CLI 身份。
 - Codex：从桌面界面创建一个专用本地会话，确认能打开并正常对话。准备它的精确会话 ID 和实际工作目录；桥不会按名称查找。
 
+基础私聊使用机器人身份。安装时必须核实当前应用下唯一允许的发送者。已有可信的本人身份记录时可以免个人登录，使用个人文档等资源时再按需授权。
+
 **先看 [安全说明](SECURITY.md)。** 桥的本地客户端配置为全权限，实际执行沿用桌面会话的权限和审批设置。只允许自己信任的账号私聊，不要开放给群聊或陌生人。凭据、真实会话 ID、配置、日志和附件不要提交到 GitHub。
 
 ### 2. 下载、校验并安装
 
-从可信分享者或 [GitHub Releases](https://github.com/raymondhyg/feishu-codex-bridge/releases) 获取 `feishu-codex-bridge-v0.14.0-portable.zip` 和同名 `.sha256`。Windows 和 Mac 下载的是**同一个 ZIP**，不需要另找平台包。不要选 GitHub 自动生成的 Source code ZIP。
+从可信分享者或 [GitHub Releases](https://github.com/raymondhyg/feishu-codex-bridge/releases) 获取 `feishu-codex-bridge-v0.14.1-portable.zip` 和同名 `.sha256`。Windows 和 Mac 下载的是**同一个 ZIP**，不需要另找平台包。不要选 GitHub 自动生成的 Source code ZIP。
 
 在下载目录校验，确认结果和 `.sha256` 里的值一致，再解压到准备长期保留的目录：
 
 | 系统 | 校验命令 | 安装入口 |
 | --- | --- | --- |
-| Windows | `Get-FileHash .\feishu-codex-bridge-v0.14.0-portable.zip -Algorithm SHA256` | [Windows 部署指南](references/new-computer-deployment-guide.md) |
-| macOS | `shasum -a 256 -c feishu-codex-bridge-v0.14.0-portable.zip.sha256` | [macOS 部署指南](references/macos-deployment-guide.md) |
+| Windows | `Get-FileHash .\feishu-codex-bridge-v0.14.1-portable.zip -Algorithm SHA256` | [Windows 部署指南](references/new-computer-deployment-guide.md) |
+| macOS | `shasum -a 256 -c feishu-codex-bridge-v0.14.1-portable.zip.sha256` | [macOS 部署指南](references/macos-deployment-guide.md) |
 
 详细命令见 [安装首读](README-FIRST.md) 和对应系统指南。按指南在解压包的 `scripts` 目录完成依赖安装、私有绑定、预检和登录自启。不要把另一台电脑的私有配置直接复制过来。
 
@@ -47,9 +49,9 @@
 ## 出问题先看哪一环
 
 - **没收到飞书消息**：查飞书应用发布、白名单和监听器，确认电脑与桌面端在线。
-- **入队后没有回复**请打开已绑定的桌面会话，检查队列、登录状态和待审批操作。投递结果未明时不要重复发送。
+- **入队后没有回复** 请打开已绑定的桌面会话，检查队列、登录状态和待审批操作。投递结果未明时不要重复发送。
 - **飞书有回复但会话打不开**：收发和界面显示是两件事。先保留原绑定和历史，按时间核对桌面日志；不要用清空会话来试错。
 
-v0.14.0 使用 Codex 原生队列。预检要求 CLI 支持队列和分页历史读取，已用 0.177.3 验证。桌面忙时消息排队，超过 12 秒仍在排队时桥会尝试打开绑定会话一次。详见 [更新日志](CHANGELOG.md)。
+v0.14.1 使用 Codex 原生队列。预检要求 CLI 支持队列和分页历史读取，已用 0.177.3 验证。桌面忙时消息先在桥内等待。确认上一轮结束后才入队。入队满 12 秒仍未开始且桌面没有未结束回合时，桥会尝试打开绑定会话一次。详见 [更新日志](CHANGELOG.md)。
 
 本项目是非官方集成，无飞书、Lark 或 OpenAI 官方背书。采用 [MIT 许可证](LICENSE)，依赖见 [第三方声明](THIRD_PARTY_NOTICES.md)。

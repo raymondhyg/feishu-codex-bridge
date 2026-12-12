@@ -1,6 +1,6 @@
 # Feishu/Lark Codex 固定总控转发：安装、升级与修复路线图
 
-Status: Windows route for release v0.14.0; package verification and receiving-device live acceptance are separate
+Status: Windows route for release v0.14.1; package verification and receiving-device live acceptance are separate
 Applies to: Windows 10/11 with Codex Desktop
 Ownership: personal computer / global Codex capability
 Source-computer live runtime: out of scope; this guide neither describes nor upgrades it
@@ -56,9 +56,9 @@ Node 和正常网络时通常约 35–70 分钟；连 `lark-cli` 和官方 skill
 
 ```text
 README-FIRST.md
-feishu-codex-bridge-v0.14.0-portable.zip
-feishu-codex-bridge-v0.14.0-portable.zip.sha256
-feishu-codex-bridge-v0.14.0-manifest.json
+feishu-codex-bridge-v0.14.1-portable.zip
+feishu-codex-bridge-v0.14.1-portable.zip.sha256
+feishu-codex-bridge-v0.14.1-manifest.json
 new-computer-deployment-guide.md
 ```
 
@@ -120,7 +120,7 @@ Exit：CLI 可执行，所需 skill 在 CLI 目录与 Codex skill 目录均可�
 - bot ready，机器人启用；
 - 长连接事件包含 `im.message.receive_v1`；
 - 私聊接收、机器人回复以及附件读取/下载能力按需可用；
-- user OAuth ready，使总控能以用户身份操作文档、云盘、任务、会议和妙记；
+- 仅在需要识别本人或操作个人资源时办理个人 OAuth；
 - 新增权限或事件后的应用版本已经发布并生效。
 
 不要预猜一整套 scope。先读对应 skill，再以 CLI/API 返回的
@@ -132,14 +132,14 @@ Exit：CLI 可执行，所需 skill 在 CLI 目录与 Codex skill 目录均可�
 - `user_oauth_identity_ready` 只证明个人 OAuth 身份在线有效；
 - `lark_skill_prerequisites_ready` 只证明九个操作入口已安装。
 
-这些是选择总控前的前置，不是业务能力完成证据。传输要再通过 preflight、
+个人 OAuth 未就绪不影响已有可信白名单的基础私聊。传输要再通过 preflight、
 health 和真实消息往返；文档/任务/妙记要再通过对应 API 的最小读回。
 
 若已有旧/残缺 skills，官方 installer 可能跳过刷新。使用当前 CLI 明示的
 `npx skills add larksuite/cli -g -y` 修复入口，再运行 bootstrap；以重检结果
 为准，不以安装命令“运行过”为准。
 
-Exit：bootstrap 报告 bot/user 身份与九个 skills 的选择前置均已通过。
+Exit：bootstrap 报告机器人在线且九个 skills 就绪。写配置前须核实唯一允许的本人身份。
 
 ## Gate 5：创建并锁定唯一总控
 
@@ -172,7 +172,7 @@ Exit：同一个 Desktop 原生任务的 ID 与 cwd 均已工具读回。
 %USERPROFILE%\.codex\skills\lark-im-codex-bridge
 ```
 
-不要多套一层同名目录。确认 `scripts/package.json` 版本为 `0.14.0`。新安装再从
+不要多套一层同名目录。确认 `scripts/package.json` 版本为 `0.14.1`。新安装再从
 `scripts` 运行：
 
 ```powershell
@@ -182,8 +182,9 @@ Exit：同一个 Desktop 原生任务的 ID 与 cwd 均已工具读回。
     -DesktopNativeControllerReadbackConfirmed
 ```
 
-真实 ID 只存进当前进程变量，不写入示例、聊天或报告。脚本验证 bot/user
-身份、skills、lockfile 依赖、固定任务与 cwd，并要求 native read-back 已被
+已有该飞书应用下经本人核实的唯一 open_id 时，在上面命令追加 `-AllowedSenderId $privateSenderId`。未指定时使用已在线验证的本人身份，无可信来源时请先登录核实。与当前登录账号不一致时停止核对。不要使用过期身份或从来信猜测白名单。
+
+真实 ID 只存进当前进程变量，不写入示例、聊天或报告。脚本验证机器人身份、白名单、skills、lockfile 依赖、固定任务与 cwd，并要求 native read-back 已被
 显式确认；随后写入私有配置并注册当前用户登录启动任务。失败时恢复原配置。
 
 启动任务必须是：
@@ -229,7 +230,7 @@ ok: true
 service_healthy: true
 acceptance_clean: true
 bridge_pid_identity: bridge
-bridge_version: 0.14.0
+bridge_version: 0.14.1
 state_schema: 6
 relay_mode: fixed-controller-only
 fixed_controller_target_readable: true
@@ -243,6 +244,8 @@ pending_replies: 0
 preflight、health、单消费者和窗口观察是不同证据。
 
 Exit：上述事实全部成立。
+
+等待时查看 `bridge_waiting` 和 `native_waiting`。对应的 `bridge_wait_ms` 与 `native_wait_ms` 是各阶段等待最久的消息已等时间。`last_activation_result` 的 `requested_unverified` 只证明发起唤起，请在桌面核实实际打开结果。
 
 ## Gate 8：最小真实验收
 
@@ -287,7 +290,7 @@ headless fallback。
 ## 部署收据
 
 ```text
-Feishu/Lark Codex Bridge v0.14.0 设备安装收据
+Feishu/Lark Codex Bridge v0.14.1 设备安装收据
 
 Package hash/manifest:
 Install mode (New / Upgrade / Repair):

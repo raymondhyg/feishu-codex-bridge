@@ -7,7 +7,7 @@ import { createInterface } from "node:readline";
 
 import { bridgeProcessIdentity, isEntryPoint } from "./bridge-service.mjs";
 
-const EXPECTED_BRIDGE_VERSION = "0.14.0";
+const EXPECTED_BRIDGE_VERSION = "0.14.1";
 const EXPECTED_STATE_SCHEMA = 6;
 const EVENT_KEY = "im.message.receive_v1";
 const runtimeDirectory = path.join(
@@ -88,6 +88,26 @@ export async function readReadyRecord(logPath, pid) {
   }
 }
 
+export function queueHealth(state, now = Date.now()) {
+  const records = Object.values(state?.pendingFixedRelays || {});
+  const local = records.filter(r => ["received", "queued", "waiting_for_desktop"].includes(r.phase));
+  const native = records.filter(r => r.submissionId && !r.turnId && r.phase !== "reply_pending");
+  const elapsed = timestamps => {
+    const valid = timestamps.filter(Number.isFinite);
+    return valid.length ? Math.max(0, now - Math.min(...valid)) : null;
+  };
+  const relay = state?.fixedControllerRelay;
+  return {
+    bridge_waiting: local.length,
+    bridge_wait_ms: elapsed(local.map(r => r.createdAt)),
+    native_waiting: native.length,
+    native_wait_ms: elapsed(native.map(r => r.enqueuedAt)),
+    last_bridge_wait_ms: relay?.lastBridgeWaitMs ?? null,
+    last_native_wait_ms: relay?.lastNativeWaitMs ?? null,
+    last_activation_result: relay?.lastActivationResult ?? null,
+  };
+}
+
 export async function collectHealth() {
   const config = await readJson(path.join(runtimeDirectory, "config.json"));
   const state = await readJson(path.join(runtimeDirectory, "state.json"));
@@ -138,6 +158,7 @@ export async function collectHealth() {
     desktop_visibility: ready?.fixedControllerDesktopVisibility ?? null,
     codex_cli_version: ready?.codexCliVersion ?? null,
     native_queue_readable_at_start: ready?.nativeQueueReadable ?? null,
+    ...queueHealth(state),
     last_queue_phase: state?.fixedControllerRelay?.lastQueuePhase ?? null,
     last_queue_reply_at: state?.fixedControllerRelay?.lastQueueReplyAt ?? null,
     last_transport: state?.fixedControllerRelay?.lastTransport ?? null,

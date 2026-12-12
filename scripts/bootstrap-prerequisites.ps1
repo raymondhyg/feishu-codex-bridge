@@ -222,14 +222,16 @@ $skillsReady = (
     $missingInstalledSkills.Count -eq 0
 )
 $readyForControllerSelection =
-    $skillsReady -and $botReady -and $userReady -and (-not $Offline)
+    $skillsReady -and $botReady -and (-not $Offline)
 
 $nextAction = if ($missingEmbeddedSkills.Count -gt 0 -or $missingInstalledSkills.Count -gt 0) {
     'Repair the official lark-cli and larksuite/cli skill installation, then start a fresh Codex task or reread the embedded skills.'
 } elseif ($Offline) {
     'Rerun without -Offline to verify bot and user identities against Feishu.'
-} elseif (-not $botReady -or -not $userReady) {
-    'Complete the human Feishu app/configuration and user OAuth steps, then rerun this check.'
+} elseif (-not $botReady) {
+    'Complete Feishu bot configuration, then rerun this check.'
+} elseif (-not $userReady) {
+    'For messaging, supply one privately verified -AllowedSenderId for this bot app or sign in to identify yourself. Personal operations require separate OAuth.'
 } else {
     'Create or select one Desktop-native controller, read back its exact thread ID and cwd privately, then run prepare-new-computer.ps1.'
 }

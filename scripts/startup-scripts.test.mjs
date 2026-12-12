@@ -114,7 +114,10 @@ test("new-computer setup creates only the fixed relay configuration", async () =
   assert.match(script, /fixedControllerDesktopVisibility = 'require'/);
   assert.match(script, /\$DesktopNativeControllerReadbackConfirmed/);
   assert.match(script, /Desktop-native task was created\/listed\/read back/);
-  assert.match(script, /identities\.user\.status -ne 'ready'/);
+  assert.match(script, /identities\.user\.status -eq 'ready'/);
+  assert.match(script, /if \(-not \$userReady\)/);
+  assert.match(script, /user_oauth_identity_ready = \$userReady/);
+  assert.match(script, /\$AllowedSenderId -cne \$auth.identities.user.openId/);
   assert.match(script, /\$larkCliExecutable skills list --json/);
   assert.match(script, /npm\.cmd/);
   assert.match(script, /config get prefix/);
@@ -275,7 +278,7 @@ function Get-BridgeProcessIdentity {
 test("health requires fixed-controller-only mode", async () => {
   const script = await readScript("health-check.ps1");
 
-  assert.match(script, /expectedBridgeVersion = '0\.14\.0'/);
+  assert.match(script, /expectedBridgeVersion = '0\.14\.1'/);
   assert.match(script, /expectedStateSchema = 6/);
   assert.match(script, /pendingReplies/);
   assert.match(script, /pending_fixed_relays/);
